@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Firefox Ultra-Light</title>
+<link rel="icon" href="data:,">
+<script>
+  // Hosts that cannot send COOP/COEP headers (GitHub Pages): a tiny service worker adds them, then reload once.
+  if (!self.crossOriginIsolated && 'serviceWorker' in navigator && !sessionStorage.getItem('coi')) {
+    sessionStorage.setItem('coi', '1');
+    navigator.serviceWorker.register('coi-serviceworker.js').then((r) => {
+      if (r.active) location.reload();
+      else (r.installing || r.waiting)?.addEventListener('statechange', function () { if (this.state === 'activated') location.reload(); });
+    }).catch(() => {});
+  }
+</script>
+<style>
+  :root { color-scheme: dark; --bg:#14171c; --p:#1b1f26; --l:#2c323d; --t:#e8ebf0; --m:#8e97a6; --a:#8c6bff; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--t); overflow: hidden;
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  button, input, select { font: inherit; color: inherit; }
+  [hidden] { display: none !important; }
+  #launch { height: 100%; overflow: auto; display: grid; place-items: center; padding: 20px; }
+  .sheet { width: min(480px, 100%); display: grid; gap: 10px; }
+  h1 { font-size: 24px; margin: 0; letter-spacing: -.02em; }
+  p { margin: 0; color: var(--m); }
+  label { display: grid; gap: 4px; color: var(--m); }
+  input, select { width: 100%; background: var(--p); border: 1px solid var(--l); border-radius: 7px; padding: 8px 10px; }
+  button { border: 0; border-radius: 8px; padding: 11px; cursor: pointer; background: var(--p); border: 1px solid var(--l); }
+  button.go { background: var(--a); border-color: var(--a); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .45; cursor: default; }
+  #pbar { height: 5px; background: var(--p); border-radius: 3px; overflow: hidden; }
+  #pbar i { display: block; height: 100%; width: 0; background: var(--a); }
+  pre { margin: 0; max-height: 28vh; overflow: auto; white-space: pre-wrap; font: 11.5px/1.35 ui-monospace, Menlo, monospace; color: var(--m); }
+  #app { height: 100%; display: grid; grid-template-rows: auto 1fr auto; }
+  .bar { display: flex; gap: 4px; padding: 6px 8px; background: var(--p); border-bottom: 1px solid var(--l);
+    padding-top: max(6px, env(safe-area-inset-top)); }
+  .bar button { width: 34px; padding: 6px 0; background: none; border: 0; font-size: 17px; }
+  #url { flex: 1; min-width: 0; border-radius: 16px; padding: 6px 12px; }
+  #stage { position: relative; background: #fff; min-height: 0; }
+  #screen { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; }
+  #boot { position: absolute; inset: 0; z-index: 2; background: var(--bg); display: grid; place-items: center; text-align: center; padding: 16px 16px 40%; }
+  #boot small { display: block; color: var(--m); max-width: 40ch; margin-top: 4px; }
+  #lp { position: absolute; left: 0; right: 0; bottom: 0; max-height: 40%; z-index: 3; background: rgba(20,23,28,.96); padding: 6px 10px; }
+  .foot { display: flex; gap: 12px; align-items: center; padding: 4px 10px; background: var(--p); border-top: 1px solid var(--l);
+    color: var(--m); font-size: 12px; padding-bottom: max(4px, env(safe-area-inset-bottom)); }
+  .foot button { padding: 2px 8px; background: none; border: 0; color: var(--m); }
+  .foot .sp { margin-left: auto; }
+  #warn { color: #f2b04a; }
+</style>
+</head>
+<body>
+
+<main id="launch">
+  <div class="sheet">
+    <h1>Firefox Ultra-Light</h1>
+    <p>Firefox’s engine in WebAssembly, tuned for small devices: 1 GB engine cap, JIT off, 5 threads, software rendering.</p>
+    <label>WISP server <input id="wisp" spellcheck="false" autocomplete="off"></label>
+    <label>Picture quality
+      <select id="q"><option value="0.25">Tiny (25%)</option><option value="0.5" selected>Low (50%)</option><option value="0.75">Medium (75%)</option></select>
+    </label>
+    <button class="go" id="go" disabled>Start</button>
+    <button id="wt">Test WISP server</button>
+    <div id="pbar"><i id="pb"></i></div>
+    <div id="st"></div>
+    <pre id="lg" hidden></pre>
+  </div>
+</main>
+
+<div id="app" hidden>
+  <div class="bar">
+    <button id="bk" aria-label="Back" disabled>‹</button><button id="fw" aria-label="Forward" disabled>›</button>
+    <button id="rl" aria-label="Reload">↻</button><button id="hm" aria-label="Home">⌂</button>
+    <input id="url" spellcheck="false" autocomplete="off" placeholder="Search or enter address" aria-label="Address">
+  </div>
+  <div id="stage">
+    <canvas id="screen" width="320" height="240" tabindex="0"></canvas>
+    <div id="boot"><div><b id="bt">Starting…</b><small id="bs"></small></div></div>
+    <pre id="lp" hidden></pre>
+  </div>
+  <div class="foot"><span id="mem">–</span><span id="warn"></span><span class="sp"></span><button id="lb">Log</button><button id="rs">Restart</button></div>
+</div>
+
+<script type="module">
+import { Gecko } from './gecko.js';
+const $ = (id) => document.getElementById(id);
+const P = new URLSearchParams(location.search);
+
+/* ---- constants ---- */
+const HASHES = ["2cda61478b24d282834e71922273ba383fe0779486d7e6fc86005c3615b4f0f5", "626784bb7d26314289f54fdb1f95fd1d15a6da28b43d48c3501747cc1f1c5342", "11f9b863bbd5ad115c81aa929c56e03a8f160214ab81ddb806f3f0e55f6a35f9", "f1b8e84396c41193c586da7f5b1ec9a87a4f0464e31c556dc090ff3cd88616a6", "32ca0af0531f09f4e96087acfecc1483747c033d93152e2a92753962322ada23", "399aaeec8e3803f2049b3910ccbd134b4eec51af722c82ac05c74506ad75789f", "ffb18de411ca4dcc1e853200cb76daf630e9e0fe356dbdd0c0050831f18a40bb", "533d3f1683bb7f018130f8574cf3847c502ad6d86b4003df4905746eb36eb3b7", "3a98d07b282c60a145da6ba5ca3b4d10a4823e366954d3c66bde6e3db9848e75", "c220581d5479a24c7919a016443eaa18508671140c8dff5e0003916e79a514ab", "3667f8c8af50682694e976143bfb0e309160f410dfa366cbf3458eae6d5a964b", "c9703b6ee9aef974aef1106ef794fe6f2d07191598131f786eebd0ab05f3ec3e"];                         // SHA-256 of each engine part (gzip stream split in order)
+const PART = (i) => `wasm/e.${String(i).padStart(2, '0')}?v=u1`;
+const HEAP_CAP = 1073676288;                       // matches the cap patched into gecko.js
+const MAX_PIXELS = 700000;                         // render-surface ceiling
+const DEFAULT_WISP = 'wss://wisp-server-workers.crossatrix-663.workers.dev';
+const WELCOME = 'data:text/html,' + encodeURIComponent('<!doctype html><meta charset=utf-8><body style="font:16px sans-serif;padding:1.5rem;line-height:1.6"><h2 style="margin-top:0">Engine is running</h2><p>Try: <a href="http://example.com/">example.com (http)</a> · <a href="https://example.com/">example.com (https)</a> · <a href="https://duckduckgo.com/html/">DuckDuckGo</a></p>');
+
+/* ---- tiny log (ring buffer; DOM touched only while visible) ---- */
+const ring = []; let lpOpen = false;
+const paintLog = () => { const t = ring.join('\n'); for (const el of [$('lg'), $('lp')]) if (!el.hidden) { el.textContent = t; el.scrollTop = el.scrollHeight; } };
+function log(m) { ring.push(String(m).slice(0, 300)); if (ring.length > 60) ring.shift(); paintLog(); }
+const fatal = (m) => { $('warn').textContent = 'Engine problem. Restart.'; log('FATAL ' + m); };
+addEventListener('error', (e) => { log('ERR ' + e.message); if (/abort|out of memory|enlarge/i.test(e.message)) fatal(e.message); });
+addEventListener('unhandledrejection', (e) => log('REJ ' + (e.reason?.message || e.reason)));
+
+/* ---- launcher ---- */
+const need = ['crossOriginIsolated', 'SharedArrayBuffer', 'DecompressionStream'].filter((k) => !self[k]);
+$('wisp').value = P.get('wisp') || localStorage.getItem('fx-wisp') || DEFAULT_WISP;
+$('st').textContent = need.length ? 'Cannot run here: missing ' + need.join(', ') + (need[0] === 'crossOriginIsolated' ? ' (reload once)' : '') : 'Downloads ~46 MB once, then cached.';
+$('go').disabled = need.length > 0;
+
+/* ---- WISP self-test (talks to the server directly) ---- */
+function wispTest(url, host, ms = 9000) {
+  return new Promise((res) => {
+    let ws, done = 0, stage = 'connecting', txt = '';
+    const fin = (m) => { if (done) return; done = 1; clearTimeout(tm); try { ws.close(); } catch {} res(m); };
+    const tm = setTimeout(() => fin('TIMEOUT while ' + stage), ms);
+    try { ws = new WebSocket(url); } catch (e) { return fin('bad URL'); }
+    ws.binaryType = 'arraybuffer';
+    ws.onerror = () => fin('cannot open WebSocket (' + stage + ')');
+    ws.onclose = (e) => fin('closed (' + e.code + ') while ' + stage);
+    ws.onopen = () => {
+      stage = 'waiting for ' + host;
+      const h = new TextEncoder().encode(host), c = new Uint8Array(8 + h.length), v = new DataView(c.buffer);
+      v.setUint8(0, 1); v.setUint32(1, 1, true); v.setUint8(5, 1); v.setUint16(6, 80, true); c.set(h, 8); ws.send(c);
+      const q = new TextEncoder().encode(`GET / HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
+      const d = new Uint8Array(5 + q.length); d[0] = 2; new DataView(d.buffer).setUint32(1, 1, true); d.set(q, 5); ws.send(d);
+    };
+    ws.onmessage = (e) => {
+      const b = new Uint8Array(e.data);
+      if (b[0] === 2) { txt += new TextDecoder().decode(b.slice(5)); const m = txt.match(/^HTTP\/[\d.]+ \d+[^\r\n]*/); if (m) fin('OK ' + m[0]); }
+      else if (b[0] === 4) fin('refused by server (reason 0x' + b[5].toString(16) + ')');
+    };
+  });
+}
+$('wt').onclick = async () => {
+  $('wt').disabled = true; $('lg').hidden = false; ring.length = 0;
+  for (const h of ['example.com', 'neverssl.com']) { log(h + ': ' + await wispTest($('wisp').value.trim() || DEFAULT_WISP, h)); }
+  $('wt').disabled = false;
+};
+
+/* ---- engine download: verified parts -> gunzip stream -> wasm streaming compile (no big JS buffers) ---- */
+const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+async function getPart(i) {
+  let err;
+  for (let a = 1; a <= 4; a++) {
+    try {
+      const r = await fetch(PART(i), { cache: a === 1 ? 'default' : 'reload' });
+      if (!r.ok) throw new Error('part ' + i + ' HTTP ' + r.status);
+      const buf = await r.arrayBuffer();
+      if (hex(await crypto.subtle.digest('SHA-256', buf)) !== HASHES[i]) throw new Error('part ' + i + ' corrupt/stale; upload all wasm/e.* files');
+      return new Uint8Array(buf);
+    } catch (e) { err = e; log('download: ' + e.message + ' (' + a + '/4)'); await new Promise((r) => setTimeout(r, 400 * a)); }
+  }
+  throw err;
+}
+function wasmResponse() {
+  let i = 0;
+  const src = new ReadableStream({
+    async pull(c) { if (i >= HASHES.length) return c.close(); const b = await getPart(i); i++; $('bt').textContent = `Loading engine… ${Math.round(i / HASHES.length * 100)}%`; c.enqueue(b); },
+  });
+  return new Response(src.pipeThrough(new DecompressionStream('gzip')), { headers: { 'Content-Type': 'application/wasm' } });
+}
+
+/* ---- browser shell ---- */
+let gecko; const hist = []; let pos = -1;
+const norm = (s) => {
+  s = s.trim(); if (!s) return '';
+  if (/^(https?|data|about|view-source):/i.test(s)) return s;
+  if (!/\s/.test(s) && /^([\w-]+\.)+[\w-]+(:\d+)?([/?#].*)?$/.test(s)) return 'https://' + s;
+  return 'https://duckduckgo.com/html/?q=' + encodeURIComponent(s);
+};
+const load = (u) => { log('load ' + (u.startsWith('data:') ? 'welcome' : u)); Promise.resolve(gecko.load(u)).catch((e) => log('LOAD FAILED ' + (e?.message || e))); };
+function sync() { $('bk').disabled = pos <= 0; $('fw').disabled = pos >= hist.length - 1; const c = hist[pos] || ''; $('url').value = c.startsWith('data:') ? '' : c; }
+function go(u, push = true) { u = norm(u); if (!u) return; if (push) { hist.splice(pos + 1); hist.push(u); pos = hist.length - 1; } sync(); load(u); $('screen').focus(); }
+const surface = (q) => {
+  const r = $('stage').getBoundingClientRect(); let w = Math.max(320, r.width), h = Math.max(240, r.height), s = q;
+  const px = w * h * s * s; if (px > MAX_PIXELS) s *= Math.sqrt(MAX_PIXELS / px);
+  return [Math.max(320, Math.round(w * s)), Math.max(240, Math.round(h * s))];
+};
+
+$('go').onclick = async () => {
+  const q = parseFloat(P.get('q') || $('q').value), pool = +(P.get('pool') || 5);
+  localStorage.setItem('fx-wisp', $('wisp').value.trim());
+  $('launch').hidden = true; $('app').hidden = false; $('lg').hidden = true; $('lp').hidden = false;
+  globalThis.__GECKO_POOL = pool;
+  globalThis.__fxWasm = wasmResponse;
+  const [W, H] = surface(q);
+  const env = { GECKO_STYLO_THREADS: '1' };
+  if (P.get('jit') !== '1') env.GECKO_NOWASMJIT = '1';
+  let dead = false;
+  const onOut = (s) => { log(s); if (/wasm instantiate failed/.test(s) && !dead) { dead = true; $('bt').textContent = 'Could not start the engine'; $('bs').textContent = 'See the log below, then reload.'; } };
+  log(`cores=${navigator.hardwareConcurrency} pool=${pool} jit=${P.get('jit') === '1'} surface=${W}x${H}`);
+  try {
+    gecko = new Gecko({ canvas: $('screen'), width: W, height: H, wasm: { url: 'engine.wasm', compressed: false },
+      wispUrl: $('wisp').value.trim() || DEFAULT_WISP, env, print: onOut, printErr: onOut });
+    await gecko.init();
+  } catch (e) { log('INIT FAILED ' + (e?.message || e)); $('bt').textContent = 'Could not start the engine'; return; }
+  // Release everything only needed for boot: the decoder's wasm heap, the gecko.data copy, closures.
+  try { const m = gecko.mod; m.getPreloadedPackage = undefined; m.instantiateWasm = undefined; } catch {}
+  delete globalThis.__fxWasm;
+  $('boot').hidden = true; $('lp').hidden = true; lpOpen = false;
+  $('rs').onclick = () => location.reload();
+  $('lb').onclick = () => { lpOpen = !lpOpen; $('lp').hidden = !lpOpen; paintLog(); };
+  $('url').onkeydown = (e) => { if (e.key === 'Enter') go($('url').value); };
+  $('url').onfocus = () => $('url').select();
+  $('bk').onclick = () => { if (pos > 0) { pos--; sync(); load(hist[pos]); } };
+  $('fw').onclick = () => { if (pos < hist.length - 1) { pos++; sync(); load(hist[pos]); } };
+  $('rl').onclick = () => load(hist[pos]);
+  $('hm').onclick = () => go(WELCOME);
+  let t, last = `${W}x${H}`;
+  new ResizeObserver(() => { clearTimeout(t); t = setTimeout(() => { const [w, h] = surface(q); if (`${w}x${h}` !== last) { last = `${w}x${h}`; gecko.resize(w, h); } }, 300); }).observe($('stage'));
+  setInterval(() => {
+    if (document.hidden) return;
+    try {
+      const b = gecko.mod.HEAPU8.byteLength;
+      $('mem').textContent = `Engine ${Math.round(b / 1048576)} / ${Math.round(HEAP_CAP / 1048576)} MB`;
+      $('warn').textContent = b > HEAP_CAP * 0.88 ? 'Near limit. Restart soon.' : '';
+    } catch {}
+  }, 4000);
+  go(WELCOME);
+};
+</script>
+</body>
+</html>
