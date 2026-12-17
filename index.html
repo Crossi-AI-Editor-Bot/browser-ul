@@ -66,6 +66,8 @@
     <div id="pbar"><i id="pb"></i></div>
     <div id="st"></div>
     <pre id="lg" hidden></pre>
+    <div id="prevh" hidden><b>The last session ended abruptly (crash).</b> Last recorded events:</div>
+    <pre id="prev" hidden></pre>
   </div>
 </main>
 
@@ -96,10 +98,26 @@ const MAX_PIXELS = 700000;                         // render-surface ceiling
 const DEFAULT_WISP = 'wss://wisp-server-workers.crossatrix-663.workers.dev';
 const WELCOME = 'data:text/html,' + encodeURIComponent('<!doctype html><meta charset=utf-8><body style="font:16px sans-serif;padding:1.5rem;line-height:1.6"><h2 style="margin-top:0">Engine is running</h2><p>Try: <a href="http://example.com/">example.com (http)</a> · <a href="https://example.com/">example.com (https)</a> · <a href="https://duckduckgo.com/html/">DuckDuckGo</a></p>');
 
-/* ---- tiny log (ring buffer; DOM touched only while visible) ---- */
-const ring = []; let lpOpen = false;
+/* ---- thread (Web Worker) counter ---- */
+let workers = 0;
+{ const W0 = self.Worker; self.Worker = class extends W0 { constructor(...a) { super(...a); workers++; } }; }
+
+/* ---- log ring + crash trail (saved to localStorage so it survives a page crash) ---- */
+const ring = []; let lpOpen = false, started = false, state = '', lastFlush = 0;
+const T0 = performance.now();
+const heapMB = () => { try { return Math.round(gecko.mod.HEAPU8.byteLength / 1048576); } catch { return 0; } };
+const stamp = () => `[${((performance.now() - T0) / 1000).toFixed(1)}s w${workers} h${heapMB()}M]`;
+function flush(force) {
+  if (!started) return; const n = performance.now(); if (!force && n - lastFlush < 150) return; lastFlush = n;
+  try { localStorage.setItem('fx-trail', JSON.stringify({ closed: false, state, lines: ring.slice(-70) })); } catch {}
+}
 const paintLog = () => { const t = ring.join('\n'); for (const el of [$('lg'), $('lp')]) if (!el.hidden) { el.textContent = t; el.scrollTop = el.scrollHeight; } };
-function log(m) { ring.push(String(m).slice(0, 300)); if (ring.length > 60) ring.shift(); paintLog(); }
+function log(m) { ring.push(stamp() + ' ' + String(m).slice(0, 240)); if (ring.length > 120) ring.shift(); paintLog(); flush(); }
+addEventListener('pagehide', () => { if (!started) return; try { localStorage.setItem('fx-trail', JSON.stringify({ closed: true, state, lines: ring.slice(-70) })); } catch {} });
+try {
+  const prev = JSON.parse(localStorage.getItem('fx-trail') || 'null');
+  if (prev && !prev.closed) { $('prevh').hidden = false; $('prev').hidden = false; $('prev').textContent = (prev.state ? 'LAST STATE ' + prev.state + '\n' : '') + prev.lines.slice(-25).join('\n'); }
+} catch {}
 const fatal = (m) => { $('warn').textContent = 'Engine problem. Restart.'; log('FATAL ' + m); };
 addEventListener('error', (e) => { log('ERR ' + e.message); if (/abort|out of memory|enlarge/i.test(e.message)) fatal(e.message); });
 addEventListener('unhandledrejection', (e) => log('REJ ' + (e.reason?.message || e.reason)));
@@ -184,6 +202,9 @@ $('go').onclick = async () => {
   const q = parseFloat(P.get('q') || $('q').value), pool = +(P.get('pool') || 5);
   localStorage.setItem('fx-wisp', $('wisp').value.trim());
   $('launch').hidden = true; $('app').hidden = false; $('lg').hidden = true; $('lp').hidden = false;
+  started = true; ring.length = 0; flush(true);
+  log('start clicked; ua=' + navigator.userAgent);
+  setInterval(() => { state = `${((performance.now() - T0) / 1000).toFixed(0)}s workers=${workers} heap=${heapMB()}MB`; flush(true); }, 1000);
   globalThis.__GECKO_POOL = pool;
   globalThis.__fxWasm = wasmResponse;
   const [W, H] = surface(q);
@@ -195,7 +216,9 @@ $('go').onclick = async () => {
   try {
     gecko = new Gecko({ canvas: $('screen'), width: W, height: H, wasm: { url: 'engine.wasm', compressed: false },
       wispUrl: $('wisp').value.trim() || DEFAULT_WISP, env, print: onOut, printErr: onOut });
+    log('init begin');
     await gecko.init();
+    log('init done');
   } catch (e) { log('INIT FAILED ' + (e?.message || e)); $('bt').textContent = 'Could not start the engine'; return; }
   // Release everything only needed for boot: the decoder's wasm heap, the gecko.data copy, closures.
   try { const m = gecko.mod; m.getPreloadedPackage = undefined; m.instantiateWasm = undefined; } catch {}
@@ -215,10 +238,11 @@ $('go').onclick = async () => {
     if (document.hidden) return;
     try {
       const b = gecko.mod.HEAPU8.byteLength;
-      $('mem').textContent = `Engine ${Math.round(b / 1048576)} / ${Math.round(HEAP_CAP / 1048576)} MB`;
+      $('mem').textContent = `Engine ${Math.round(b / 1048576)} / ${Math.round(HEAP_CAP / 1048576)} MB · ${workers} threads`;
       $('warn').textContent = b > HEAP_CAP * 0.88 ? 'Near limit. Restart soon.' : '';
     } catch {}
   }, 4000);
+  log('loading welcome page');
   go(WELCOME);
 };
 </script>
