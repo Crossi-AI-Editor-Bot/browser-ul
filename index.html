@@ -112,7 +112,7 @@ function flush(force) {
   try { localStorage.setItem('fx-trail', JSON.stringify({ closed: false, state, lines: ring.slice(-70) })); } catch {}
 }
 const paintLog = () => { const t = ring.join('\n'); for (const el of [$('lg'), $('lp')]) if (!el.hidden) { el.textContent = t; el.scrollTop = el.scrollHeight; } };
-function log(m) { ring.push(stamp() + ' ' + String(m).slice(0, 240)); if (ring.length > 120) ring.shift(); paintLog(); flush(); }
+function log(m) { ring.push(stamp() + ' ' + String(m).slice(0, 240)); if (ring.length > 120) ring.shift(); paintLog(); flush(true); }
 addEventListener('pagehide', () => { if (!started) return; try { localStorage.setItem('fx-trail', JSON.stringify({ closed: true, state, lines: ring.slice(-70) })); } catch {} });
 try {
   const prev = JSON.parse(localStorage.getItem('fx-trail') || 'null');
@@ -210,6 +210,7 @@ $('go').onclick = async () => {
   const [W, H] = surface(q);
   const env = { GECKO_STYLO_THREADS: '1' };
   if (P.get('jit') !== '1') env.GECKO_NOWASMJIT = '1';
+  if (P.get('opfs') !== '1') env.GECKO_SKIP_OPFS = '1';   // profile in memory: no OPFS worker (crash suspect on iPad Safari); add ?opfs=1 to persist
   let dead = false;
   const onOut = (s) => { log(s); if (/wasm instantiate failed/.test(s) && !dead) { dead = true; $('bt').textContent = 'Could not start the engine'; $('bs').textContent = 'See the log below, then reload.'; } };
   log(`cores=${navigator.hardwareConcurrency} pool=${pool} jit=${P.get('jit') === '1'} surface=${W}x${H}`);
